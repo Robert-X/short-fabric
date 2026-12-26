@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="hy">
+<head>
+<meta charset="utf-8">
+<title>Short Fabric</title>
+<meta name="description" content="Վերտիկալ վիդեո հայերեն քափշններով, հենց քո հեռախոսում։">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#2a0f1f">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%232a0f1f'/><path d='M7 5h18v11H7z' fill='%23f8ad3c'/><circle cx='16' cy='22' r='5' fill='%23ff4d6d'/></svg>">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<main id="home">
+  <section>
+    <h1>Short Fabric</h1>
+    <p>Գցիր կինոյի կամ հաղորդման կտորը։ Ներքևի կեսն ու հայերեն քափշնները մեզ վրա։</p>
+    <label class="main" id="pick">Ընտրել վիդեո<input id="file" type="file" accept="video/*"></label>
+    <p class="small">Վիդեոն դուրս չի գալիս քո սարքից։</p>
+    <p class="err" id="homeErr" role="alert" hidden></p>
+  </section>
+  <canvas id="demo" width="720" height="640" aria-hidden="true"></canvas>
+</main>
+
+<main id="edit" hidden>
+  <header><button id="back" type="button">Ուրիշ վիդեո</button><button id="go" class="main" type="button">Պատրաստել</button></header>
+  <div id="stage"><div id="view"><canvas id="cv" width="720" height="1280"></canvas><button id="play" type="button" aria-label="Նվագարկել"></button></div></div>
+  <nav id="tabs">
+    <button type="button" data-t="trim">Կտրել</button><button type="button" data-t="crop">Կադր</button><button type="button" data-t="caps">Քափշն</button><button type="button" data-t="bg">Ֆոն</button>
+  </nav>
+  <div id="panel">
+    <section data-p="trim">
+      <div id="strip"><canvas id="thumbs" width="720" height="104"></canvas><i id="offL"></i><i id="offR"></i><b id="sel"></b><i id="head"></i>
+        <button id="hL" type="button" role="slider" aria-label="Սկիզբ"></button><button id="hR" type="button" role="slider" aria-label="Վերջ"></button></div>
+      <div class="nudge" data-e="a"><span>Սկիզբ</span><output id="oA"></output><button type="button" data-d="-1">−1</button><button type="button" data-d="-.1">−0.1</button><button type="button" data-d=".1">+0.1</button><button type="button" data-d="1">+1</button></div>
+      <div class="nudge" data-e="b"><span>Վերջ</span><output id="oB"></output><button type="button" data-d="-1">−1</button><button type="button" data-d="-.1">−0.1</button><button type="button" data-d=".1">+0.1</button><button type="button" data-d="1">+1</button></div>
+      <div class="two"><button id="setA" type="button">Սկսել այստեղից</button><button id="setB" type="button">Ավարտել այստեղ</button></div>
+      <div class="two"><button id="near" type="button" aria-pressed="false">Մոտիկից</button><p class="small" id="len"></p></div>
+    </section>
+    <section data-p="crop">
+      <p class="small">Մատով տեղաշարժիր կադրը, երկու մատով մեծացրու։</p>
+      <label class="range">Մեծացում<input id="zoom" type="range" min="0" max="1" step=".001"></label>
+      <div class="two"><button id="fill" type="button">Լցնել կադրը</button><button id="whole" type="button">Ամբողջ վիդեոն</button></div>
+    </section>
+    <section data-p="caps">
+      <div id="capStart"><button id="make" class="main" type="button">Ստեղծել քափշնները</button>
+        <p class="small" id="capNote">Առաջին անգամ կքաշվի հայերենի մոդելը (մոտ 180 ՄԲ)։ Ավելի լավ է Wi‑Fi-ով։</p></div>
+      <div id="capWork" hidden><progress id="capBar" max="1"></progress><p id="capMsg" aria-live="polite"></p></div>
+      <p class="err" id="capErr" role="alert" hidden></p>
+      <div id="capDone" hidden>
+        <div class="two"><button id="capOn" type="button" aria-pressed="true">Ցույց տալ</button><button id="again" type="button">Նորից ճանաչել</button></div>
+        <p class="small">Կարդա ու ուղղիր սխալները։ Դեղին տողերում մոդելը վստահ չէ։</p>
+        <ol id="lines"></ol>
+      </div>
+    </section>
+    <section data-p="bg"><div id="bgs"></div><button id="reseed" type="button">Նույն ֆոնի ուրիշ տարբերակ</button></section>
+  </div>
+</main>
+
+<dialog id="out">
+  <div id="working"><h2>Պատրաստում եմ վիդեոն</h2><progress id="bar" max="1" value="0"></progress><p id="msg" aria-live="polite"></p><p class="small">Մի փակիր էջը և մի անջատիր էկրանը։</p><button id="stop" type="button">Չեղարկել</button></div>
+  <div id="ready" hidden><video id="res" controls playsinline loop></video><button id="save" class="main" type="button">Պահել կամ ուղարկել</button><button id="close" type="button">Վերադառնալ խմբագրմանը</button></div>
+  <div id="failed" hidden><h2>Չստացվեց</h2><p id="why" class="err" role="alert"></p><button id="failBack" type="button">Վերադառնալ խմբագրմանը</button></div>
+</dialog>
+<video id="vid" playsinline muted preload="auto"></video>
+<script src="js/backgrounds.js"></script>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

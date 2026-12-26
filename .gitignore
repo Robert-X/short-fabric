@@ -1,0 +1,6 @@
+*.mp4
+*.mov
+*.mkv
+*.webm
+demo/
+node_modules/
