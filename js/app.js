@@ -2,7 +2,7 @@ import { W, H, HALF, zoomRange, place, drawClip, drawBackground, drawCaption } f
 import { toLines, retime } from './captions.js';
 import { thumbnails, readAudio, toSpeech, render } from './media.js';
 
-const VERSION = 6;
+const VERSION = 7;
 const $ = id => document.getElementById(id), MAX = 180, MIN = 1;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const clock = t => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}`;
@@ -189,11 +189,11 @@ view.addEventListener('wheel', e => { if (tab === 'crop') { e.preventDefault(); 
 
 // ---------- Captions ----------
 const NOTES = {
-  fast: 'Առաջին անգամ կքաշվի հայերենի մոդելը (մոտ 180 ՄԲ)։ Ավելի լավ է Wi‑Fi-ով։',
+  fast: 'Ավելի շուտ է պատրաստ, բայց ավելի շատ է սխալվում։ Առաջին անգամ կքաշվի հայերենի մոդելը (մոտ 180 ՄԲ)։ Ավելի լավ է Wi‑Fi-ով։',
   precise: 'Խոսակցականն ավելի լավ է հասկանում, բայց դանդաղ է։ Առաջին անգամ կքաշվի մոտ 430 ՄԲ, միայն Wi‑Fi-ով։ Էջը բաց պահիր։',
 };
 const STEPS = { download: 'քաշում', prepare: 'պատրաստում', stage: '' };
-let mode = 'fast', wake = null;
+let mode = 'precise', wake = null;
 const setMode = m => { mode = m; for (const q of $('modes').children) q.setAttribute('aria-pressed', q.dataset.m === m); capState(); };
 $('version').textContent = 'Տարբերակ ' + VERSION;
 $('modes').onclick = e => { const m = e.target.dataset.m; if (m && !worker) setMode(m); };
