@@ -1,6 +1,6 @@
 // The slower, more accurate Armenian recogniser: GigaAM Multilingual v2 (MIT), 4-bit weights.
-// models/precise-encoder.onnx holds only the already simplified graph; its weights are read by byte offset straight
-// from the published .onnx file, so they are never copied a second time just to be parsed.
+// models/precise-encoder.onnx holds only the already simplified graph; its weights are read by byte offset
+// straight from the published .onnx file.
 importScripts('../vendor/ort.webgpu.min.js');
 const REV = 'c5d005c6f63936b19380a10d95b991626942d4ca', FILE = 'rnnt_dynamic_encoder.q4.onnx', SIZE = 424468814, PART = 32 << 20;
 const BASE = `https://huggingface.co/gaber/gigaam-multilingual-v2-web-onnx/resolve/${REV}/`;
@@ -8,36 +8,58 @@ const RATE = 16000, BLANK = 4026, FRAME = 0.04, ARMENIAN = 11;
 ort.env.wasm.numThreads = 1;
 ort.env.wasm.wasmPaths = new URL('../vendor/', self.location).href;
 
-// Parts are cached one by one, so a broken download continues where it stopped.
+// The weights live in a private file on disk and are read one tensor at a time, straight to the graphics
+// chip. Holding all 424 MB in the page as well made Safari on a phone close it.
 async function weights(base) {
-  let store = null;
-  try { store = await caches.open('short-fabric-precise-' + REV.slice(0, 8)); } catch {}
-  const all = new Uint8Array(SIZE);
-  for (let at = 0; at < SIZE; at += PART) {
-    const end = Math.min(SIZE, at + PART), key = BASE + FILE + '?part=' + at;
-    postMessage({ type: 'download', done: at, total: SIZE });
-    const hit = await store?.match(key).catch(() => null);
-    if (hit) { const b = await hit.arrayBuffer(); if (b.byteLength === end - at) { all.set(new Uint8Array(b), at); continue; } }
-    for (let tries = 0; ; tries++) {
-      try {
-        const res = await fetch(base + FILE, { headers: { Range: `bytes=${at}-${end - 1}` } });
-        if (res.status !== 206) throw new Error('Մոդելը չքաշվեց (' + res.status + ')');
-        const reader = res.body.getReader();
-        let to = at, told = at;
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (to + value.length > end) throw new Error('Մոդելի ֆայլը սխալ չափի է');
-          all.set(value, to); to += value.length;
-          if (to - told > 1e6) { told = to; postMessage({ type: 'download', done: to, total: SIZE }); }
-        }
-        if (to !== end) throw new Error('Մոդելը կիսատ քաշվեց, փորձիր նորից');
-        break;
-      } catch (err) { if (tries === 2) throw err; await new Promise(r => setTimeout(r, 1500)); }
+  let file;
+  try {
+    const dir = await navigator.storage.getDirectory();
+    file = await (await dir.getFileHandle(`precise-${REV.slice(0, 8)}.onnx`, { create: true })).createSyncAccessHandle();
+  } catch { throw new Error('Մոդելը պահելու տեղ չբացվեց։ Փակիր այս էջի մյուս պատուհաններն ու գաղտնի ռեժիմը, հետո նորից փորձիր։'); }
+  try {
+    // An earlier version kept the parts in the browser cache; move them over instead of downloading again.
+    const oldName = 'short-fabric-precise-' + REV.slice(0, 8), old = await caches.has(oldName).catch(() => false) ? await caches.open(oldName) : null;
+    // Whole parts only: a broken download continues from the last finished one.
+    for (let at = file.getSize() >= SIZE ? SIZE : Math.floor(file.getSize() / PART) * PART; at < SIZE; at += PART) {
+      const end = Math.min(SIZE, at + PART);
+      postMessage({ type: 'download', done: at, total: SIZE });
+      const hit = await old?.match(BASE + FILE + '?part=' + at);
+      if (hit) {
+        const b = new Uint8Array(await hit.arrayBuffer());
+        if (b.length === end - at) { file.write(b, { at }); file.flush(); await old.delete(BASE + FILE + '?part=' + at); continue; }
+      }
+      for (let tries = 0; ; tries++) {
+        try {
+          const res = await fetch(base + FILE, { headers: { Range: `bytes=${at}-${end - 1}` } });
+          if (res.status !== 206) throw new Error('Մոդելը չքաշվեց (' + res.status + ')');
+          const reader = res.body.getReader();
+          let to = at, told = at;
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (to + value.length > end) throw new Error('Մոդելի ֆայլը սխալ չափի է');
+            if (file.write(value, { at: to }) !== value.length) throw new Error('Հեռախոսում ազատ տեղ չկա');
+            to += value.length;
+            if (to - told > 1e6) { told = to; postMessage({ type: 'download', done: to, total: SIZE }); }
+          }
+          if (to !== end) throw new Error('Մոդելը կիսատ քաշվեց, փորձիր նորից');
+          break;
+        } catch (err) { file.truncate(at); if (tries === 2) throw err; await new Promise(r => setTimeout(r, 1500)); }
+      }
+      file.flush();
     }
-    try { await store?.put(key, new Response(all.subarray(at, end))); } catch {}
+    if (old) await caches.delete(oldName);
+  } catch (err) { file.close(); throw err; }
+  return file;
+}
+// ONNX Runtime only asks its external data for a length and for slices, so slices can come from the disk.
+class OnDisk extends Uint8Array {
+  get byteLength() { return SIZE; }
+  subarray(from, to) {
+    const part = new Uint8Array(to - from);
+    if (this.file.read(part, { at: from }) !== part.length) throw new Error('short read');
+    return part;
   }
-  return all;
 }
 
 // ---- Log-mel features: 320-point window, 160 hop, 64 HTK bands ----
@@ -87,13 +109,16 @@ onmessage = async ({ data }) => {
     if (!await navigator.gpu?.requestAdapter().catch(() => null)) throw new Error('Այս բրաուզերում ճշգրիտ ռեժիմը չի աշխատում, WebGPU չկա։ Ընտրիր «Արագ»-ը։');
     const get = async u => { const r = await fetch(u); if (!r.ok) throw new Error('Ֆայլը չբացվեց (' + r.status + ')'); return r; };
     const vocab = await (await get('vocab-precise.json')).json();
-    const file = async n => new Uint8Array(await (await get(`../models/precise-${n}.onnx`)).arrayBuffer());
-    const [graph, predict, join] = await Promise.all([file('encoder'), file('predict'), file('join')]);
+    const model = async n => new Uint8Array(await (await get(`../models/precise-${n}.onnx`)).arrayBuffer());
+    const [graph, predict, join] = await Promise.all([model('encoder'), model('predict'), model('join')]);
     const pre = await ort.InferenceSession.create(predict, ep), joint = await ort.InferenceSession.create(join, ep);
-    let big = await weights(data.base || BASE);
+    const file = await weights(data.base || BASE);
     postMessage({ type: 'prepare' });
-    const enc = await ort.InferenceSession.create(graph, { executionProviders: ['webgpu'], graphOptimizationLevel: 'disabled', externalData: [{ path: 'w', data: big }] });
-    big = null;
+    const disk = Object.assign(new OnDisk(0), { file });
+    let enc;
+    // lazyRelease frees working buffers as it goes: about 700 MB at the peak instead of 1370.
+    try { enc = await ort.InferenceSession.create(graph, { executionProviders: [{ name: 'webgpu', storageBufferCacheMode: 'lazyRelease' }], graphOptimizationLevel: 'disabled', externalData: [{ path: 'w', data: disk }] }); }
+    finally { file.close(); }
     const banned = vocab.map(v => /[\u0400-\u04ff]/.test(v)), lang = new Float32Array(32);
     lang[ARMENIAN] = 1;
     const words = [];
