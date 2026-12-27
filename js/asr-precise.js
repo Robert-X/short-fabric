@@ -1,15 +1,17 @@
 // The slower, more accurate Armenian recogniser: GigaAM Multilingual v2 (MIT), 4-bit weights.
-// models/precise-encoder.onnx holds only the already simplified graph; its weights are read by byte offset
-// straight from the published .onnx file.
-importScripts('../vendor/ort.webgpu.min.js');
-const REV = 'c5d005c6f63936b19380a10d95b991626942d4ca', FILE = 'rnnt_dynamic_encoder.q4.onnx', SIZE = 424468814, PART = 32 << 20;
+// The encoder is cut into PARTS graphs (models/precise-N.onnx) that run one after another, so only a slice of
+// the weights is in memory at a time. It runs on the processor: iPhone Safari closes the page on WebGPU.
+// The graphs read their weights by byte offset straight from the published .onnx file.
+importScripts('../vendor/ort.wasm.min.js');
+const REV = 'c5d005c6f63936b19380a10d95b991626942d4ca', FILE = 'rnnt_dynamic_encoder.q4.onnx', SIZE = 424468814, PART = 32 << 20, PARTS = 8;
 const BASE = `https://huggingface.co/gaber/gigaam-multilingual-v2-web-onnx/resolve/${REV}/`;
 const RATE = 16000, BLANK = 4026, FRAME = 0.04, ARMENIAN = 11;
 ort.env.wasm.numThreads = 1;
+// What later parts still need after each part; everything else is dropped.
+const KEEP = ['encoded_len head_outputs language_vector s0 s1 s10 s11 s12 s13 s14 s15 s16 s17 s18 s19 s2 s20 s21 s22 s23 s24 s25 s26 s27 s28 s29 s3 s30 s31 s32 s33 s34 s35 s36 s37 s4 s5 s6 s7 s8 s9', 'encoded_len head_outputs s0 s1 s10 s11 s12 s13 s14 s16 s17 s18 s19 s2 s20 s21 s22 s23 s24 s27 s28 s29 s30 s31 s32 s33 s34 s36 s37 s4 s5 s6 s7 s8 s9', 'encoded_len head_outputs s0 s1 s10 s11 s12 s13 s14 s16 s17 s18 s19 s2 s20 s21 s22 s23 s24 s27 s28 s29 s30 s31 s32 s33 s34 s36 s37 s5 s6 s7 s8 s9', 'encoded_len head_outputs s0 s1 s10 s11 s12 s13 s14 s16 s17 s18 s19 s2 s21 s22 s23 s24 s27 s28 s29 s30 s31 s32 s33 s34 s36 s37 s5 s6 s7 s8 s9', 'encoded_len head_outputs s0 s1 s10 s11 s12 s13 s14 s16 s17 s18 s2 s21 s22 s23 s24 s27 s28 s29 s30 s31 s32 s33 s34 s36 s37 s5 s6 s7 s8 s9', 'encoded_len head_outputs s1 s10 s11 s12 s13 s14 s17 s2 s21 s22 s23 s24 s27 s28 s29 s30 s31 s32 s33 s34 s36 s37 s6 s7 s8 s9', 'encoded_len head_outputs s10 s11 s12 s14 s17 s2 s24 s37 s6 s7 s8 s9', 'encoded_len head_outputs'].map(q => q.split(' '));
 ort.env.wasm.wasmPaths = new URL('../vendor/', self.location).href;
 
-// The weights live in a private file on disk and are read one tensor at a time, straight to the graphics
-// chip. Holding all 424 MB in the page as well made Safari on a phone close it.
+// The weights live in a private file on disk and are read one tensor at a time, never all 424 MB at once.
 async function weights(base) {
   let file;
   try {
@@ -90,7 +92,7 @@ function features(a) {
   return [out, T];
 }
 
-// Long pieces help: the model reads hard speech better with more context. Phones get 15 s ones to save memory.
+// Long pieces help: the model reads hard speech better with more context.
 function pieces(x, from, to, most) {
   const F = 800, n = Math.ceil((to - from) / F), raw = new Float64Array(n), e = new Float64Array(n);
   for (let i = 0; i < n; i++) { let s = 0; const end = Math.min(to, from + (i + 1) * F); for (let j = from + i * F; j < end; j++) s += x[j] * x[j]; raw[i] = Math.sqrt(s / F); }
@@ -105,34 +107,50 @@ function pieces(x, from, to, most) {
 }
 
 onmessage = async ({ data }) => {
+  let file;
   try {
-    const audio = data.audio, X = ort.Tensor, ep = { executionProviders: ['wasm'] };
-    // On the processor alone this model is about ten times slower, so it only runs on the graphics chip.
-    if (!await navigator.gpu?.requestAdapter().catch(() => null)) throw new Error('Այս բրաուզերում ճշգրիտ ռեժիմը չի աշխատում, WebGPU չկա։ Ընտրիր «Արագ»-ը։');
+    const audio = data.audio, X = ort.Tensor, opts = { executionProviders: ['wasm'], graphOptimizationLevel: 'disabled' };
+    const stage = text => postMessage({ type: 'stage', text });
     const get = async u => { const r = await fetch(u); if (!r.ok) throw new Error('Ֆայլը չբացվեց (' + r.status + ')'); return r; };
     const vocab = await (await get('vocab-precise.json')).json();
     const model = async n => new Uint8Array(await (await get(`../models/precise-${n}.onnx`)).arrayBuffer());
-    const [graph, predict, join] = await Promise.all([model('encoder'), model('predict'), model('join')]);
-    const pre = await ort.InferenceSession.create(predict, ep), joint = await ort.InferenceSession.create(join, ep);
-    const file = await weights(data.base || BASE);
+    file = await weights(data.base || BASE);
     postMessage({ type: 'prepare' });
-    const disk = Object.assign(new OnDisk(0), { file });
-    let enc;
-    // Both settings free working buffers sooner. Peak for 30 s of sound: about 600 MB instead of 1370.
-    try { enc = await ort.InferenceSession.create(graph, { executionProviders: [{ name: 'webgpu', storageBufferCacheMode: 'lazyRelease' }], extra: { ep: { webgpuexecutionprovider: { maxNumPendingDispatches: '4' } } }, graphOptimizationLevel: 'disabled', externalData: [{ path: 'w', data: disk }] }); }
-    finally { file.close(); }
-    const banned = vocab.map(v => /[\u0400-\u04ff]/.test(v)), lang = new Float32Array(32);
+    const [graphs, predict, join] = await Promise.all([Promise.all(Array.from({ length: PARTS }, (_, p) => model(p))), model('predict'), model('join')]);
+    const disk = Object.assign(new OnDisk(0), { file }), lang = new Float32Array(32);
     lang[ARMENIAN] = 1;
-    const words = [], stage = text => postMessage({ type: 'stage', text });
 
-    async function read(from, to) {
-      const [f, T] = features(audio.subarray(from, to)), found = [];
-      stage(`հաշվարկ ${Math.round(from / RATE)}–${Math.round(to / RATE)} վրկ`);
-      const r = await enc.run({ audio_signal: new X('float32', f, [1, MELS, T]), length: new X('int64', BigInt64Array.of(BigInt(T)), [1]), context_frames: new X('int64', BigInt64Array.of(0n), [1]), language_vector: new X('float32', lang, [1, 32]) });
-      stage(`բառեր ${Math.round(from / RATE)}–${Math.round(to / RATE)} վրկ`);
-      const L = Number(r.encoded_len.data[0]), H = r.head_outputs.data;
-      const zero = () => new X('float32', new Float32Array(320), [1, 1, 320]);
-      const next = (id, h, c) => pre.run({ x: new X('int64', BigInt64Array.of(BigInt(id)), [1, 1]), 'h.1': h, 'c.1': c });
+    // Runs every piece through part 1, then every piece through part 2, and so on: each part is opened once.
+    async function encode(spans, tell) {
+      const states = spans.map(([from, to]) => {
+        const [f, T] = features(audio.subarray(from, to));
+        return { audio_signal: new X('float32', f, [1, MELS, T]), length: new X('int64', BigInt64Array.of(BigInt(T)), [1]), context_frames: new X('int64', BigInt64Array.of(0n), [1]), language_vector: new X('float32', lang, [1, 32]) };
+      });
+      const sizes = spans.map(([from, to]) => to - from), all = sizes.reduce((n, q) => n + q, 0);
+      for (let p = 0; p < PARTS; p++) {
+        stage(`մաս ${p + 1}/${PARTS}, բացում`);
+        const part = await ort.InferenceSession.create(graphs[p], { ...opts, externalData: [{ path: 'w', data: disk }] });
+        let done = 0;
+        for (let i = 0; i < spans.length; i++) {
+          stage(`մաս ${p + 1}/${PARTS}, հաշվարկ ${i + 1}/${spans.length}`);
+          const feeds = {};
+          for (const n of part.inputNames) feeds[n] = states[i][n];
+          Object.assign(states[i], await part.run(feeds));
+          for (const n in states[i]) if (!KEEP[p].includes(n)) delete states[i][n];
+          done += sizes[i];
+          if (tell) postMessage({ type: 'listen', done: (p + done / all) / PARTS });
+        }
+        await part.release();
+      }
+      return states;
+    }
+
+    const pre = await ort.InferenceSession.create(predict, opts), joint = await ort.InferenceSession.create(join, opts);
+    const banned = vocab.map(v => /[\u0400-\u04ff]/.test(v));
+    const zero = () => new X('float32', new Float32Array(320), [1, 1, 320]);
+    const next = (id, h, c) => pre.run({ x: new X('int64', BigInt64Array.of(BigInt(id)), [1, 1]), 'h.1': h, 'c.1': c });
+    async function decode(state, from) {
+      const L = Number(state.encoded_len.data[0]), H = state.head_outputs.data, found = [];
       let s = await next(BLANK, zero(), zero()), open = true;
       for (let k = 0; k < L; k++) {
         const step = new X('float32', H.slice(k * 320, k * 320 + 320), [1, 1, 320]);
@@ -153,15 +171,20 @@ onmessage = async ({ data }) => {
       }
       return found;
     }
-
-    for (const [from, to] of pieces(audio, 0, audio.length, data.piece || 30)) {
-      postMessage({ type: 'listen', done: from / audio.length });
-      if (to - from < 1600) continue;
-      const found = await read(from, to);
-      // Now and then the model stays silent on a whole piece; shorter cuts usually wake it up.
-      if (!found.length && to - from > 4 * RATE) for (const [a, b] of pieces(audio, from, to, Math.ceil((to - from) / RATE * 0.6))) found.push(...await read(a, b));
-      words.push(...found);
+    async function read(spans, tell) {
+      const states = await encode(spans, tell), out = [];
+      stage('բառեր');
+      for (let i = 0; i < spans.length; i++) out.push(await decode(states[i], spans[i][0]));
+      return out;
     }
-    postMessage({ type: 'done', words: words.map(w => ({ ...w, text: w.text.replace(/եւ/g, 'և') })).filter(w => /[\p{L}\p{N}]/u.test(w.text)) });
+
+    const spans = pieces(audio, 0, audio.length, 30).filter(([from, to]) => to - from >= 1600);
+    postMessage({ type: 'listen', done: 0 });
+    const words = await read(spans, true), again = [];
+    // Now and then the model stays silent on a whole piece; shorter cuts usually wake it up.
+    spans.forEach(([from, to], i) => { if (!words[i].length && to - from > 4 * RATE) for (const q of pieces(audio, from, to, Math.ceil((to - from) / RATE * 0.6))) if (q[1] - q[0] >= 1600) again.push(q); });
+    if (again.length) words.push(...await read(again));
+    postMessage({ type: 'done', words: words.flat().sort((x, y) => x.t - y.t).map(w => ({ ...w, text: w.text.replace(/եւ/g, 'և') })).filter(w => /[\p{L}\p{N}]/u.test(w.text)) });
   } catch (err) { postMessage({ type: 'error', message: String(err?.message || err) }); }
+  finally { file?.close(); }
 };

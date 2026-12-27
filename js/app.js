@@ -2,7 +2,7 @@ import { W, H, HALF, zoomRange, place, drawClip, drawBackground, drawCaption } f
 import { toLines, retime } from './captions.js';
 import { thumbnails, readAudio, toSpeech, render } from './media.js';
 
-const VERSION = 5;
+const VERSION = 6;
 const $ = id => document.getElementById(id), MAX = 180, MIN = 1;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const clock = t => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}`;
@@ -192,6 +192,7 @@ const NOTES = {
   fast: 'Առաջին անգամ կքաշվի հայերենի մոդելը (մոտ 180 ՄԲ)։ Ավելի լավ է Wi‑Fi-ով։',
   precise: 'Խոսակցականն ավելի լավ է հասկանում, բայց դանդաղ է։ Առաջին անգամ կքաշվի մոտ 430 ՄԲ, միայն Wi‑Fi-ով։ Էջը բաց պահիր։',
 };
+const STEPS = { download: 'քաշում', prepare: 'պատրաստում', stage: '' };
 let mode = 'fast', wake = null;
 const setMode = m => { mode = m; for (const q of $('modes').children) q.setAttribute('aria-pressed', q.dataset.m === m); capState(); };
 $('version').textContent = 'Տարբերակ ' + VERSION;
@@ -222,9 +223,9 @@ async function recognise() {
   job.onerror = e => fail('Ճանաչումը չստացվեց։ ' + (e.message || ''));
   job.onmessage = ({ data: m }) => {
     if (worker !== job) return;
-    if (precise && m.type !== 'done') mark(m.type === 'stage' ? m.text : m.type === 'prepare' ? 'մոդելի բացում' : m.type === 'listen' ? 'մոդելը բացվեց' : 'քաշում');
+    if (precise && m.type in STEPS) mark(m.text || STEPS[m.type]);
     if (m.type === 'download') { $('capBar').value = m.done / m.total; $('capMsg').textContent = `Քաշում եմ հայերենի մոդելը՝ ${Math.round(m.done / 1e6)} / ${Math.round(m.total / 1e6)} ՄԲ`; }
-    if (m.type === 'prepare') { $('capBar').removeAttribute('value'); $('capMsg').textContent = precise ? 'Պատրաստում եմ մոդելը, կարող է մինչև մեկ րոպե տևել' : 'Պատրաստում եմ մոդելը'; }
+    if (m.type === 'prepare') { $('capBar').removeAttribute('value'); $('capMsg').textContent = 'Պատրաստում եմ մոդելը'; }
     if (m.type === 'listen') { $('capBar').value = m.done; $('capMsg').textContent = `Լսում եմ՝ ${Math.round(m.done * 100)}%`; }
     if (m.type === 'error') fail('Ճանաչումը չստացվեց։ ' + m.message);
     if (m.type === 'done') {
@@ -240,7 +241,7 @@ async function recognise() {
     const pcm = await toSpeech(sound);
     if (worker !== job) return;
     if (precise) { mark('սկիզբ'); parkVideo(); }
-    job.postMessage(precise ? { audio: pcm, piece: matchMedia('(pointer:coarse)').matches ? 15 : 30 } : pcm, [pcm.buffer]);
+    job.postMessage(precise ? { audio: pcm } : pcm, [pcm.buffer]);
   } catch (e) { fail('Ձայնը չկարդացվեց։ ' + (e.message || e)); }
 }
 $('make').onclick = $('again').onclick = recognise;
