@@ -56,7 +56,9 @@ async function weights(base) {
 class OnDisk extends Uint8Array {
   get byteLength() { return SIZE; }
   subarray(from, to) {
-    const part = new Uint8Array(to - from);
+    // One buffer for every tensor: the runtime copies it out before asking for the next.
+    if (!this.room || this.room.length < to - from) this.room = new Uint8Array(Math.max(to - from, 4 << 20));
+    const part = new Uint8Array(this.room.buffer, 0, to - from);
     if (this.file.read(part, { at: from }) !== part.length) throw new Error('short read');
     return part;
   }
@@ -88,7 +90,7 @@ function features(a) {
   return [out, T];
 }
 
-// Long pieces matter here: the model reads hard speech much better with about 30 s of context.
+// Long pieces help: the model reads hard speech better with more context. Phones get 15 s ones to save memory.
 function pieces(x, from, to, most) {
   const F = 800, n = Math.ceil((to - from) / F), raw = new Float64Array(n), e = new Float64Array(n);
   for (let i = 0; i < n; i++) { let s = 0; const end = Math.min(to, from + (i + 1) * F); for (let j = from + i * F; j < end; j++) s += x[j] * x[j]; raw[i] = Math.sqrt(s / F); }
@@ -116,16 +118,18 @@ onmessage = async ({ data }) => {
     postMessage({ type: 'prepare' });
     const disk = Object.assign(new OnDisk(0), { file });
     let enc;
-    // lazyRelease frees working buffers as it goes: about 700 MB at the peak instead of 1370.
-    try { enc = await ort.InferenceSession.create(graph, { executionProviders: [{ name: 'webgpu', storageBufferCacheMode: 'lazyRelease' }], graphOptimizationLevel: 'disabled', externalData: [{ path: 'w', data: disk }] }); }
+    // Both settings free working buffers sooner. Peak for 30 s of sound: about 600 MB instead of 1370.
+    try { enc = await ort.InferenceSession.create(graph, { executionProviders: [{ name: 'webgpu', storageBufferCacheMode: 'lazyRelease' }], extra: { ep: { webgpuexecutionprovider: { maxNumPendingDispatches: '4' } } }, graphOptimizationLevel: 'disabled', externalData: [{ path: 'w', data: disk }] }); }
     finally { file.close(); }
     const banned = vocab.map(v => /[\u0400-\u04ff]/.test(v)), lang = new Float32Array(32);
     lang[ARMENIAN] = 1;
-    const words = [];
+    const words = [], stage = text => postMessage({ type: 'stage', text });
 
     async function read(from, to) {
       const [f, T] = features(audio.subarray(from, to)), found = [];
+      stage(`հաշվարկ ${Math.round(from / RATE)}–${Math.round(to / RATE)} վրկ`);
       const r = await enc.run({ audio_signal: new X('float32', f, [1, MELS, T]), length: new X('int64', BigInt64Array.of(BigInt(T)), [1]), context_frames: new X('int64', BigInt64Array.of(0n), [1]), language_vector: new X('float32', lang, [1, 32]) });
+      stage(`բառեր ${Math.round(from / RATE)}–${Math.round(to / RATE)} վրկ`);
       const L = Number(r.encoded_len.data[0]), H = r.head_outputs.data;
       const zero = () => new X('float32', new Float32Array(320), [1, 1, 320]);
       const next = (id, h, c) => pre.run({ x: new X('int64', BigInt64Array.of(BigInt(id)), [1, 1]), 'h.1': h, 'c.1': c });
@@ -150,7 +154,7 @@ onmessage = async ({ data }) => {
       return found;
     }
 
-    for (const [from, to] of pieces(audio, 0, audio.length, 30)) {
+    for (const [from, to] of pieces(audio, 0, audio.length, data.piece || 30)) {
       postMessage({ type: 'listen', done: from / audio.length });
       if (to - from < 1600) continue;
       const found = await read(from, to);

@@ -17,7 +17,7 @@
     <h1>Short Fabric</h1>
     <p>Գցիր կինոյի կամ հաղորդման կտորը։ Ներքևի կեսն ու հայերեն քափշնները մեզ վրա։</p>
     <label class="main" id="pick">Ընտրել վիդեո<input id="file" type="file" accept="video/*"></label>
-    <p class="small">Վիդեոն դուրս չի գալիս քո սարքից։</p>
+    <p class="small">Վիդեոն դուրս չի գալիս քո սարքից։ <span id="version"></span></p>
     <p class="err" id="homeErr" role="alert" hidden></p>
   </section>
   <canvas id="demo" width="720" height="640" aria-hidden="true"></canvas>
@@ -66,6 +66,6 @@
 </dialog>
 <video id="vid" playsinline muted preload="auto"></video>
 <script src="js/backgrounds.js"></script>
-<script type="module" src="js/app.js"></script>
+<script type="module" src="js/app.js?v=5"></script>
 </body>
 </html>
