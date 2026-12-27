@@ -178,23 +178,40 @@ for (const t of ['pointerup', 'pointercancel']) view.addEventListener(t, e => fi
 view.addEventListener('wheel', e => { if (tab === 'crop') { e.preventDefault(); setZoom(crop.z * Math.exp(-e.deltaY / 500)); } }, { passive: false });
 
 // ---------- Captions ----------
+const NOTES = {
+  fast: 'Առաջին անգամ կքաշվի հայերենի մոդելը (մոտ 180 ՄԲ)։ Ավելի լավ է Wi‑Fi-ով։',
+  precise: 'Խոսակցականն ավելի լավ է հասկանում, բայց դանդաղ է։ Առաջին անգամ կքաշվի մոտ 430 ՄԲ, միայն Wi‑Fi-ով։ Էջը բաց պահիր։',
+};
+let mode = 'fast', wake = null;
+const setMode = m => { mode = m; for (const q of $('modes').children) q.setAttribute('aria-pressed', q.dataset.m === m); capState(); };
+$('modes').onclick = e => { const m = e.target.dataset.m; if (m && !worker) setMode(m); };
+// The phone closes a page that runs out of memory without telling it, so leave a mark to find after the reload.
+const mark = on => { try { on ? localStorage.setItem('precise-running', '1') : localStorage.removeItem('precise-running'); } catch {} };
+try {
+  if (localStorage.getItem('precise-running')) { mark(false); $('homeErr').textContent = 'Նախորդ անգամ էջը փակվեց ճշգրիտ ռեժիմի ժամանակ։ Հավանաբար հեռախոսի հիշողությունը չհերիքեց։ Փակիր մյուս հավելվածներն ու փորձիր կարճ կտորով, կամ ընտրիր «Արագ»-ը։'; $('homeErr').hidden = false; }
+} catch {}
+addEventListener('pagehide', () => mark(false)); // an ordinary close is not a crash
 function capState() {
   const covers = heard && a >= heard[0] - 0.05 && b <= heard[1] + 0.05;
-  $('capStart').hidden = !!worker || !!covers; $('capWork').hidden = !worker; $('capDone').hidden = !!worker || !heard;
+  $('capStart').hidden = !!worker || !!covers; $('capWork').hidden = !worker; $('capDone').hidden = !!worker || !heard; $('modes').hidden = !!worker;
+  $('capNote').textContent = NOTES[mode];
   if (heard && !covers) $('capNote').textContent = 'Կտորի սահմանները մեծացրել ես։ Նորից ճանաչիր, որ նոր մասն էլ քափշն ունենա։ Քո ուղղումները կփոխարինվեն։';
 }
-function stopWorker() { worker?.terminate(); worker = null; }
+function stopWorker() { worker?.terminate(); worker = null; mark(false); wake?.release(); wake = null; }
 async function recognise() {
   if (worker) return;
   pause(); $('capErr').hidden = true;
-  const job = (worker = new Worker('js/asr-worker.js')), from = a, to = b;
+  const precise = mode === 'precise', lock = precise && await navigator.wakeLock?.request('screen').catch(() => null);
+  if (worker) { lock?.release(); return; }
+  wake = lock || null;
+  const job = (worker = new Worker(precise ? 'js/asr-precise.js' : 'js/asr-worker.js')), from = a, to = b;
   capState(); $('capBar').removeAttribute('value'); $('capMsg').textContent = 'Կարդում եմ ձայնը';
   const fail = text => { if (worker !== job) return; stopWorker(); $('capErr').textContent = text; $('capErr').hidden = false; capState(); };
   job.onerror = e => fail('Ճանաչումը չստացվեց։ ' + (e.message || ''));
   job.onmessage = ({ data: m }) => {
     if (worker !== job) return;
     if (m.type === 'download') { $('capBar').value = m.done / m.total; $('capMsg').textContent = `Քաշում եմ հայերենի մոդելը՝ ${Math.round(m.done / 1e6)} / ${Math.round(m.total / 1e6)} ՄԲ`; }
-    if (m.type === 'prepare') { $('capBar').removeAttribute('value'); $('capMsg').textContent = 'Պատրաստում եմ մոդելը'; }
+    if (m.type === 'prepare') { $('capBar').removeAttribute('value'); $('capMsg').textContent = precise ? 'Պատրաստում եմ մոդելը, կարող է մինչև մեկ րոպե տևել' : 'Պատրաստում եմ մոդելը'; }
     if (m.type === 'listen') { $('capBar').value = m.done; $('capMsg').textContent = `Լսում եմ՝ ${Math.round(m.done * 100)}%`; }
     if (m.type === 'error') fail('Ճանաչումը չստացվեց։ ' + m.message);
     if (m.type === 'done') {
@@ -208,7 +225,9 @@ async function recognise() {
     const sound = await readAudio(file, from, to);
     if (!sound) { fail('Այս վիդեոն ձայն չունի։'); return; }
     const pcm = await toSpeech(sound);
-    if (worker === job) job.postMessage(pcm, [pcm.buffer]);
+    if (worker !== job) return;
+    if (precise) mark(true);
+    job.postMessage(precise ? { audio: pcm } : pcm, [pcm.buffer]);
   } catch (e) { fail('Ձայնը չկարդացվեց։ ' + (e.message || e)); }
 }
 $('make').onclick = $('again').onclick = recognise;
